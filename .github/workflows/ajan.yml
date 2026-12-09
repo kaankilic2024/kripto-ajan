@@ -1,0 +1,61 @@
+name: Kripto Ajan
+
+on:
+  schedule:
+    - cron: "7 * * * *"      # her saat başı +7 dk (UTC)
+  workflow_dispatch:          # Actions sekmesinden elle çalıştırma
+
+permissions:
+  contents: write
+
+concurrency:
+  group: kripto-ajan          # aynı anda iki çalışma olmasın
+  cancel-in-progress: false
+
+jobs:
+  calistir:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Paketler
+        run: pip install -q -r requirements.txt
+
+      - name: Hafızayı geri yükle
+        uses: actions/cache/restore@v4
+        with:
+          path: veri/ajan.db
+          key: ajan-db-${{ github.run_id }}
+          restore-keys: ajan-db-
+
+      - name: Ajan döngüsü
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python -m ajan --gorev
+
+      - name: Hafızayı kaydet
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: veri/ajan.db
+          key: ajan-db-${{ github.run_id }}
+
+      - name: Günlük yedek (gece 23'te hafızayı repoya işle)
+        if: always()
+        run: |
+          if [ "$(TZ=Europe/Istanbul date +%H)" = "23" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            git config user.name "kripto-ajan"
+            git config user.email "kripto-ajan@users.noreply.github.com"
+            git add -f veri/ajan.db
+            git diff --cached --quiet || git commit -m "Hafıza yedeği $(TZ=Europe/Istanbul date +%F)"
+            git pull --rebase -q && git push -q || echo "yedek gönderilemedi"
+          fi
