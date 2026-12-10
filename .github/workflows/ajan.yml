@@ -52,7 +52,7 @@ jobs:
       - name: Günlük yedek (gece 23'te hafızayı repoya işle)
         if: always()
         run: |
-          if [ "$(TZ=Europe/Istanbul date +%H)" = "23" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "$(TZ=Europe/Istanbul date +%H)" = "23" ]; then
             git config user.name "kripto-ajan"
             git config user.email "kripto-ajan@users.noreply.github.com"
             git add -f veri/ajan.db
