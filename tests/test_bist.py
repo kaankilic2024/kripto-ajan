@@ -192,3 +192,15 @@ def test_router_sends_bist_messages_to_bist_agent():
     route("bistro nasıl?")  # 'bist' ile başlayan başka kelime kriptoya gider
     assert got == [("k", "/durum"), ("b", "/durum"), ("b", "ASELS'i neden aldın?"), ("b", "/durum"),
                    ("k", "bistro nasıl?")]
+
+
+def test_scan_drops_extremely_volatile():
+    wild = daily(step=0.5)
+    for i, c in enumerate(wild):  # günde %40 aralıkla oynayan coin
+        c[2], c[3] = c[4] * 1.2, c[4] * 0.8
+
+    class M:
+        def daily_candles(self, s):
+            return {"WILD": wild, "CALM": daily(step=0.3)}[s]
+
+    assert [r["sembol"] for r in scan(M(), ["WILD", "CALM"])] == ["CALM"]

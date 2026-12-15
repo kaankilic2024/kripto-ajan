@@ -609,6 +609,7 @@ class Agent:
             "kullanici_talimatlari": self.mem.instructions(),
             "notlarim": self.mem.notes(),
             "son_haberler": [h["baslik"] for h in self.news.recent(hours=12, limit=8)],
+            "son_tarama": self.db.get("tarama"),
         }
         history = self.mem.chat_history(12)
         try:

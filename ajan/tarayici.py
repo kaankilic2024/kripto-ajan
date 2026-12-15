@@ -25,7 +25,7 @@ log = logging.getLogger(__name__)
 
 def score(candles: list[list[float]], index_change_20: float | None = None) -> dict[str, Any] | None:
     """Günlük mumlardan teknik puan ve okunabilir sinyal listesi üretir. Veri azsa None."""
-    if len(candles) < 60:
+    if len(candles) < 90:  # çok yeni listelenen varlıklar (3 aydan kısa geçmiş) taranmaz
         return None
     closes = [c[4] for c in candles]
     vols = [c[5] for c in candles]
@@ -117,7 +117,7 @@ def score(candles: list[list[float]], index_change_20: float | None = None) -> d
 
 
 def scan(market, symbols: list[str], top: int = 12, min_turnover: float = 0.0,
-         must_include: list[str] | None = None) -> list[dict[str, Any]]:
+         must_include: list[str] | None = None, max_atr: float = 15.0) -> list[dict[str, Any]]:
     """Listeyi tarar, puana göre ilk 'top' adayı döner. must_include'daki semboller (haberde adı geçenler,
     açık pozisyonlar) puanı düşük olsa bile listeye eklenir ki yapay zekâ onları da görsün."""
     index_change = None
@@ -151,7 +151,9 @@ def scan(market, symbols: list[str], top: int = 12, min_turnover: float = 0.0,
     if failed:
         log.info("Tarama: %d sembolün verisi alınamadı", failed)
 
-    liquid = [r for r in results.values() if r["ort_gunluk_ciro"] >= min_turnover]
+    # Düşük hacimli (manipülasyona açık) ve aşırı oynak (günlük ortalama hareketi %15+) olanlar elenir
+    liquid = [r for r in results.values() if r["ort_gunluk_ciro"] >= min_turnover
+              and (r["oynaklik_atr_yuzde"] or 0) <= max_atr]
     ranked = sorted(liquid, key=lambda r: -r["puan"])[:top]
     picked = {r["sembol"] for r in ranked}
     for sym in must_include or []:
