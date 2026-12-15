@@ -95,6 +95,7 @@ class Settings:
     tarama_evren: list[str] = field(default_factory=list)
     # BIST ajanı (ayrı sanal bakiye, ayrı hafıza)
     bist_aktif: bool = False
+    bist_tarama: bool = True
     bist_symbols: list[str] = field(default_factory=lambda: ["THYAO", "BIMAS", "ASELS", "TUPRS"])
     bist_start_balance: float = 100_000.0
     bist_fee_pct: float = 0.1
@@ -155,7 +156,9 @@ def load_settings(env_file: str | Path | None = None) -> Settings:
         ),
         db_path=Path(_str("DB_PATH") or PROJE_KOKU / "veri" / "ajan.db"),
         log_dir=Path(_str("LOG_DIR") or PROJE_KOKU / "loglar"),
-        tarama_aktif=_bool("TARAMA_AKTIF", True),
+        # KRIPTO_TARAMA=0: BIST taranır ama kripto takip listesi elle kalır
+        tarama_aktif=_bool("TARAMA_AKTIF", True) and _bool("KRIPTO_TARAMA", True),
+        bist_tarama=_bool("TARAMA_AKTIF", True),
         tarama_saati=_int("TARAMA_SAATI", 9) % 24,
         tarama_aday=max(3, _int("TARAMA_ADAY", 12)),
         tarama_secim=max(1, _int("TARAMA_SECIM", 4)),
@@ -194,6 +197,7 @@ def bist_settings(s: Settings) -> Settings:
         news_feeds=list(s.bist_news_feeds),
         db_path=s.bist_db_path,
         timeframe="1h",
+        tarama_aktif=s.bist_tarama,
         tarama_min_ciro=s.bist_min_ciro,
         tarama_evren=list(s.bist_evren),
         loss_cooldown_hours=max(s.loss_cooldown_hours, 24),  # hisse daha yavaş: stop sonrası en az 1 gün bekle

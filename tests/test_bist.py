@@ -204,3 +204,13 @@ def test_scan_drops_extremely_volatile():
             return {"WILD": wild, "CALM": daily(step=0.3)}[s]
 
     assert [r["sembol"] for r in scan(M(), ["WILD", "CALM"])] == ["CALM"]
+
+
+def test_kripto_tarama_can_be_off_while_bist_scans(monkeypatch):
+    from ajan.config import load_settings
+
+    monkeypatch.setenv("KRIPTO_TARAMA", "0")
+    monkeypatch.setenv("TARAMA_AKTIF", "1")
+    s = load_settings("/nonexistent.env")
+    assert not s.tarama_aktif
+    assert bist_settings(s).tarama_aktif

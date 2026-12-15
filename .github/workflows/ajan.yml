@@ -49,6 +49,8 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           BIST_AKTIF: ${{ vars.BIST_AKTIF || '1' }}
+          # Deneme dönemi: kripto takip listesi taramayla değişmesin (açmak için repo değişkeni KRIPTO_TARAMA=1)
+          KRIPTO_TARAMA: ${{ vars.KRIPTO_TARAMA || '0' }}
         run: python -m ajan --gorev
 
       - name: Hafızayı kaydet

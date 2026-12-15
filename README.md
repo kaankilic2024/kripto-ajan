@@ -137,7 +137,11 @@ Komut dışında yazdığın her şey sohbettir:
 Aynı kurallar BIST ajanı için de geçerlidir. BIST'e özel ayarlar: `BIST_START_BALANCE` (100000),
 `BIST_FEE_PCT` (0.1), `BIST_SYMBOLS` (başlangıç takip listesi), `BIST_MIN_CIRO` (taramada günlük en az
 50 milyon TL işlem hacmi), `BIST_EVREN` (taranacak hisseleri kendin vermek istersen). Tarama ayarları:
-`TARAMA_AKTIF`, `TARAMA_SAATI` (9), `TARAMA_ADAY` (12), `TARAMA_SECIM` (4).
+`TARAMA_AKTIF`, `KRIPTO_TARAMA` (sadece kripto taramasını kapatır), `TARAMA_SAATI` (9), `TARAMA_ADAY` (12),
+`TARAMA_SECIM` (4).
+
+> GitHub'da deneme dönemi için kripto taraması kapalı başlar. Açmak için reponun
+> **Settings → Secrets and variables → Actions → Variables** bölümüne `KRIPTO_TARAMA` = `1` ekle.
 
 ---
 
