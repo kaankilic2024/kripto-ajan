@@ -336,3 +336,70 @@ def test_benchmark_and_performance():
     assert p["en_buyuk_dusus_yuzde"] < 0
     assert p["kazanma_orani_yuzde"] == 100.0
     assert "PERFORMANS" in agent.performance_text()
+
+
+# ------------------------------------------------------------------ geçmiş test
+
+def _raw_from_fake(n=420):
+    clock = FakeClock(datetime(2026, 6, 1, tzinfo=timezone.utc))
+    m = FakeMarket(SYMS, clock, history=n)
+    return {"tf": "1h", "warmup": 200, "candles": {s: m.series[s] for s in SYMS},
+            "fng": {}, "scale": {s: 1.7 for s in SYMS}, "real_start_ms": m.series[SYMS[0]][0][0]}
+
+
+def test_backtest_runs_resumes_and_hides_dates(tmp_path, monkeypatch):
+    import ajan.backtest as bt
+    monkeypatch.setattr(bt, "VERI", tmp_path)
+    raw = _raw_from_fake()
+    s = Settings(symbols=SYMS, news_feeds=[], db_path=tmp_path / "g.db")
+
+    class Flaky(MockBrain):
+        calls = 0
+        def decide(self, ctx):
+            Flaky.calls += 1
+            assert ctx["zaman"].startswith("203")          # gerçek tarih gizli
+            assert "GEÇMİŞ" in ctx["mod"]
+            if Flaky.calls == 50:
+                raise RuntimeError("429 kota")             # bir kez hata → bekleyip tekrar dener
+            return super().decide(ctx)
+
+    done = bt.run_backtest(s, Flaky(), budget_min=0, pace_s=0, raw=raw, sleep=lambda x: None)
+    assert done
+    db = DB(tmp_path / "g.db")
+    assert db.get("bt_idx") == 220
+    assert db.one("SELECT COUNT(*) n FROM decisions")["n"] == 220
+    assert db.one("SELECT COUNT(*) n FROM trades")["n"] > 0
+    assert (tmp_path / "gecmis_rapor.txt").exists()
+
+
+def test_backtest_stops_when_brain_dead_and_resumes(tmp_path, monkeypatch):
+    import ajan.backtest as bt
+    monkeypatch.setattr(bt, "VERI", tmp_path)
+    raw = _raw_from_fake()
+    s = Settings(symbols=SYMS, news_feeds=[], db_path=tmp_path / "g.db")
+
+    class Dead(MockBrain):
+        n = 0
+        def decide(self, ctx):
+            Dead.n += 1
+            if Dead.n > 30:
+                raise RuntimeError("kota doldu")
+            return super().decide(ctx)
+
+    assert not bt.run_backtest(s, Dead(), pace_s=0, raw=raw, sleep=lambda x: None)
+    db = DB(tmp_path / "g.db")
+    stopped = db.get("bt_idx")
+    assert stopped == 30
+    assert bt.run_backtest(Settings(symbols=SYMS, news_feeds=[], db_path=tmp_path / "g.db"),
+                           MockBrain(), pace_s=0, raw=raw, sleep=lambda x: None)
+    assert DB(tmp_path / "g.db").get("bt_idx") == 220
+
+
+def test_intrabar_stop_uses_level():
+    import ajan.backtest as bt
+    agent, clock, _ = make(fee_pct=0, slippage_pct=0)
+    m = bt.HistMarket({"BTC/TRY": [[0, 100, 101, 90, 99, 1]]}, 60)
+    agent.pf.buy("BTC/TRY", 10_000, 100.0, 95.0, None, "t")
+    bt.intrabar_stops(agent, m)
+    t = agent.db.one("SELECT price, source FROM trades WHERE side='sat'")
+    assert t["price"] == 95.0 and t["source"] == "stop_loss"

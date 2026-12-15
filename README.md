@@ -128,6 +128,7 @@ python -m ajan --demo --claude --saat 48    # demoda gerçek yapay zekâ (ücret
 python -m ajan --tek        # tek analiz yapıp çık
 python -m ajan --kontrol    # bağlantı testi
 python -m ajan --performans # bot ne durumda, "tutsaydım" kıyası
+python -m ajan --gecmis     # geçmiş 90 günle test (kaldığı yerden devam eder)
 python -m pytest -q         # otomatik testler
 ```
 

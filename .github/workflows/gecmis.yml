@@ -1,0 +1,63 @@
+name: Gecmis Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      sifirdan:
+        description: "Testi baştan başlat (evet/hayir)"
+        default: "hayir"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gecmis-test
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Paketler
+        run: pip install -q -r requirements.txt
+
+      - name: Önceki ilerlemeyi geri yükle
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            veri/gecmis.db
+            veri/gecmis_veri.json
+          key: gecmis-${{ github.run_id }}
+          restore-keys: gecmis-
+
+      - name: Geçmiş veri testi
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          ARG=""
+          if [ "${{ github.event.inputs.sifirdan }}" = "evet" ]; then ARG="--sifirdan"; fi
+          python -m ajan --gecmis --gun 90 --aralik 4h --sure-dk 320 $ARG | tee cikti.txt
+          if [ -f veri/gecmis_rapor.txt ]; then
+            echo '```' >> $GITHUB_STEP_SUMMARY; cat veri/gecmis_rapor.txt >> $GITHUB_STEP_SUMMARY; echo '```' >> $GITHUB_STEP_SUMMARY
+          else
+            echo "Test devam ediyor. Son durum:" >> $GITHUB_STEP_SUMMARY
+            echo '```' >> $GITHUB_STEP_SUMMARY; tail -5 cikti.txt >> $GITHUB_STEP_SUMMARY; echo '```' >> $GITHUB_STEP_SUMMARY
+          fi
+
+      - name: İlerlemeyi kaydet
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            veri/gecmis.db
+            veri/gecmis_veri.json
+          key: gecmis-${{ github.run_id }}
