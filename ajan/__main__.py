@@ -274,6 +274,7 @@ def run_check(settings: Settings) -> None:
         print(f"{ok} Piyasa verisi: {settings.symbols[0]} = {t['price']}")
         c = m.candles(settings.symbols[0], 60)
         print(f"{ok} Mum verisi: {len(c)} mum alındı")
+        print(f"{ok} Tarama listesi (hacme göre ilk 8): {', '.join(m.universe()[:8])}")
         missing = [s for s in settings.symbols if not m.has_symbol(s)]
         if missing:
             print(f"{bad} Borsada bulunamayan pariteler: {', '.join(missing)} (SYMBOLS ayarını düzelt)")

@@ -177,7 +177,6 @@ BIST_HABER_KAYNAKLARI = [
     "https://news.google.com/rss/search?q=borsa+istanbul+when:2d&hl=tr&gl=TR&ceid=TR:tr",
     "https://news.google.com/rss/search?q=KAP+bildirimi+hisse+when:2d&hl=tr&gl=TR&ceid=TR:tr",
     "https://news.google.com/rss/search?q=merkez+bankas%C4%B1+faiz+enflasyon+when:2d&hl=tr&gl=TR&ceid=TR:tr",
-    "https://www.aa.com.tr/tr/rss/default?cat=ekonomi",
     "https://www.ntv.com.tr/ekonomi.rss",
 ]
 

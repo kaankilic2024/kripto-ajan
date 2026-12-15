@@ -181,17 +181,30 @@ class Market:
     def daily_candles(self, symbol: str, limit: int = 200) -> list[list[float]]:
         return self.candles(symbol, limit, "1d")
 
-    def universe(self, top: int = 25) -> list[str]:
+    def universe(self, top: int = 20) -> list[str]:
         """Tarayıcı için: borsadaki aynı karşı paralı (TRY) pariteler, işlem hacmine göre ilk 'top' tanesi."""
         self._load()
         quote = self.index_symbol.split("/")[1]
         syms = [s for s, m in self.ex.markets.items() if m.get("quote") == quote and m.get("active", True)
                 and m.get("spot", True)]
+        def turnover(t: dict) -> float:
+            # Bazı borsalar (BtcTurk) quoteVolume vermez: adet hacmi x son fiyat ile TL hacmi hesaplanır
+            q = t.get("quoteVolume")
+            if q:
+                return float(q)
+            return float(t.get("baseVolume") or 0) * float(t.get("last") or t.get("close") or 0)
+
         try:
-            ts = self.ex.fetch_tickers(syms)
-            syms.sort(key=lambda s: -((ts.get(s) or {}).get("quoteVolume") or 0))
+            try:
+                ts = self.ex.fetch_tickers(syms)
+            except Exception:
+                ts = self.ex.fetch_tickers()
+            vol = {s: turnover(ts.get(s) or {}) for s in syms}
+            if not any(vol.values()):
+                log.warning("Borsa hacim verisi vermedi; tarama listesi hacme göre sıralanamadı")
+            syms.sort(key=lambda s: -vol[s])
         except Exception as e:
-            log.info("Hacim sıralaması yapılamadı: %s", e)
+            log.warning("Hacim sıralaması yapılamadı: %s", e)
         stable = {"USDT", "USDC", "DAI", "FDUSD", "TUSD", "EUR", "GBP"}
         return [s for s in syms if s.split("/")[0] not in stable][:top]
 

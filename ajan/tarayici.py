@@ -11,7 +11,7 @@ Puan (kabaca -40 ile +100 arası) şunlardan oluşur:
   hacim      son 5 günün hacmi önceki 20 güne göre artmış mı (ilgi var mı)
   zirve      52 haftalık zirveye yakınlık (kırılım potansiyeli)
   göreli güç endeksten (BIST 100 ya da BTC) daha iyi mi gidiyor
-  oynaklık   aşırı oynak olanlara eksi puan
+  oynaklık   aşırı oynak olanlara eksi puan (ATR %7 üstü, %10 üstü daha fazla)
 """
 from __future__ import annotations
 
@@ -94,7 +94,10 @@ def score(candles: list[list[float]], index_change_20: float | None = None) -> d
         elif rel < -10:
             pts -= 8
             sig.append("endeksten zayıf")
-    if atr and atr > 7:
+    if atr and atr > 10:
+        pts -= 15
+        sig.append(f"aşırı oynak (ATR %{atr:.1f})")
+    elif atr and atr > 7:
         pts -= 8
         sig.append(f"çok oynak (ATR %{atr:.1f})")
 
