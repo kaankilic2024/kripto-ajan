@@ -98,11 +98,17 @@ class PaperPortfolio:
         if not rets:
             return None
         btc = next((v for s, v in rets.items() if s.startswith("BTC/")), None)
-        return {
+        idx = getattr(self.s, "kiyas_sembol", "BTC/TRY")
+        basket = [v for s, v in rets.items() if s != idx or idx.startswith("BTC/")]
+        out = {
             "btc_tutsaydim_yuzde": round(btc, 2) if btc is not None else None,
-            "sepet_tutsaydim_yuzde": round(sum(rets.values()) / len(rets), 2),
+            "sepet_tutsaydim_yuzde": round(sum(basket) / len(basket), 2) if basket else None,
             "baslangic": local_str(b["ts"], self.s.tz),
         }
+        if not idx.startswith("BTC/"):
+            out["endeks_tutsaydim_yuzde"] = round(rets[idx], 2) if idx in rets else None
+            out.pop("btc_tutsaydim_yuzde")
+        return out
 
     def performance(self, prices: dict[str, float]) -> dict[str, Any]:
         eq = self.equity(prices)

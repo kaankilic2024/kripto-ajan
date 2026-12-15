@@ -27,11 +27,15 @@ YARDIM = """🤖 Kripto Ajan komutları
 /takip – takip listesi
 /ekle <coin> – takibe ekle (örn: /ekle DOGE)
 /cikar <coin> – takipten çıkar
+/tara – tüm listeyi şimdi tara, aday seç
 /calistir – şimdi analiz yap
 /rapor – gün sonu raporunu şimdi yaz
 /dur – yeni işlemleri durdur
 /devam – yeniden başlat
 /sifirla EVET – sanal parayı başa al (dersler kalır)
+
+📈 BIST ajanı için mesajın başına "bist" yaz:
+bist /durum, bist /tara, bist ASELS'i neden aldın?
 
 Komut dışında ne yazarsan sohbet olarak cevaplarım.
 Örn: "BTC'yi neden sattın?" ya da "bundan sonra hafta sonu işlem yapma" """
@@ -157,6 +161,11 @@ def make_handler(agent) -> Callable[[str], str]:
             return agent.add_watch(arg) if arg else "Kullanım: /ekle DOGE"
         if cmd == "/cikar":
             return agent.remove_watch(arg) if arg else "Kullanım: /cikar DOGE"
+        if cmd == "/tara":
+            if not hasattr(agent.market, "universe"):
+                return "Bu piyasada tarama desteklenmiyor."
+            agent.daily_scan(agent.db.get("research_brief", {}).get("brief"))
+            return ""
         if cmd == "/calistir":
             return "🔄 Analiz sonucu:\n" + agent.run_cycle()
         if cmd == "/rapor":
@@ -176,3 +185,22 @@ def make_handler(agent) -> Callable[[str], str]:
         return "Bu komutu tanımıyorum. /yardim yazabilirsin."
 
     return handle
+
+
+def make_router(handlers: dict[str, Callable[[str], str]], default: str) -> Callable[[str], str]:
+    """Birden çok ajanı tek Telegram botundan yönetmek için: mesaj 'bist ...' ile başlıyorsa
+    BIST ajanına, değilse varsayılan (kripto) ajana gider."""
+
+    def route(text: str) -> str:
+        t = text.strip()
+        low = t.lower()
+        for name, h in handlers.items():
+            if name == default:
+                continue
+            for prefix in (f"/{name}", name):
+                if low == prefix or low.startswith(prefix + " ") or low.startswith(prefix + ":"):
+                    rest = t[len(prefix):].lstrip(" :").strip()
+                    return h(rest or "/durum")
+        return handlers[default](t)
+
+    return route

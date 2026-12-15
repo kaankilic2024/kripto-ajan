@@ -153,16 +153,19 @@ class Market:
             "volume_24h": t.get("quoteVolume"),
         }
 
-    def _fetch(self, ex, symbol: str, limit: int) -> list[list[float]]:
-        # 'since' veriyoruz: ccxt'nin btcturk kodu since olmadan geçersiz istek üretiyor
-        since = ex.milliseconds() - ex.parse_timeframe(self.timeframe) * 1000 * limit
-        return ex.fetch_ohlcv(symbol, timeframe=self.timeframe, since=since, limit=limit)
+    index_symbol = "BTC/TRY"  # tarayıcıda göreli güç kıyası için
 
-    def candles(self, symbol: str, limit: int = 200) -> list[list[float]]:
+    def _fetch(self, ex, symbol: str, limit: int, timeframe: str | None = None) -> list[list[float]]:
+        # 'since' veriyoruz: ccxt'nin btcturk kodu since olmadan geçersiz istek üretiyor
+        tf = timeframe or self.timeframe
+        since = ex.milliseconds() - ex.parse_timeframe(tf) * 1000 * limit
+        return ex.fetch_ohlcv(symbol, timeframe=tf, since=since, limit=limit)
+
+    def candles(self, symbol: str, limit: int = 200, timeframe: str | None = None) -> list[list[float]]:
         """Mumları ana borsadan çeker; olmazsa aynı pariteyi yedek borsadan (Binance) alır."""
         if self._fallback is None or symbol not in self._use_fallback:
             try:
-                c = self._fetch(self.ex, symbol, limit)
+                c = self._fetch(self.ex, symbol, limit, timeframe)
                 if len(c) >= 30:
                     return c
             except Exception as e:
@@ -171,9 +174,29 @@ class Market:
             import ccxt
 
             self._fallback = ccxt.binance({"enableRateLimit": True, "timeout": 20000})
-        c = self._fetch(self._fallback, symbol, limit)
+        c = self._fetch(self._fallback, symbol, limit, timeframe)
         self._use_fallback.add(symbol)
         return c
+
+    def daily_candles(self, symbol: str, limit: int = 200) -> list[list[float]]:
+        return self.candles(symbol, limit, "1d")
+
+    def universe(self, top: int = 25) -> list[str]:
+        """Tarayıcı için: borsadaki aynı karşı paralı (TRY) pariteler, işlem hacmine göre ilk 'top' tanesi."""
+        self._load()
+        quote = self.index_symbol.split("/")[1]
+        syms = [s for s, m in self.ex.markets.items() if m.get("quote") == quote and m.get("active", True)
+                and m.get("spot", True)]
+        try:
+            ts = self.ex.fetch_tickers(syms)
+            syms.sort(key=lambda s: -((ts.get(s) or {}).get("quoteVolume") or 0))
+        except Exception as e:
+            log.info("Hacim sıralaması yapılamadı: %s", e)
+        stable = {"USDT", "USDC", "DAI", "FDUSD", "TUSD", "EUR", "GBP"}
+        return [s for s in syms if s.split("/")[0] not in stable][:top]
+
+    def news_query(self, symbol: str) -> str:
+        return f"{symbol.split('/')[0]} kripto"
 
     def snapshot(self, symbol: str) -> dict[str, Any]:
         t = self.ticker(symbol)
@@ -280,3 +303,11 @@ class FakeMarket:
 
     def prices(self, symbols: list[str]) -> dict[str, float]:
         return {s: self.series[s][-1][4] for s in symbols if s in self.series}
+
+    def daily_candles(self, symbol: str, limit: int = 200) -> list[list[float]]:
+        if symbol not in self.series:
+            self._create(symbol)
+        return self.series[symbol][-limit:]
+
+    def universe(self) -> list[str]:
+        return list(self.series)

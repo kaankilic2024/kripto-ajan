@@ -13,6 +13,7 @@ from .market import price_round
 from .memory import Memory
 from .portfolio import PaperPortfolio
 from .risk import RiskManager
+from .tarayici import scan as tara
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +60,8 @@ class Agent:
         self.db.set("paused", value)
 
     def normalize(self, symbol: str) -> str:
+        if hasattr(self.market, "normalize"):
+            return self.market.normalize(symbol)
         s = (symbol or "").upper().replace("-", "/").replace("_", "/").replace(" ", "").strip()
         if "/" in s:
             return s
@@ -82,17 +85,77 @@ class Agent:
             self.notify(f"⚠️ {where} sırasında hata: {str(e)[:300]}")
 
     def _fresh_prices(self) -> dict[str, float]:
+        syms = self.tracked()
+        if self.s.kiyas_sembol not in syms:
+            syms.append(self.s.kiyas_sembol)  # "endeksi tutsaydım" kıyası için
         try:
-            p = self.market.prices(self.tracked())
+            p = self.market.prices(syms)
             self.last_prices.update(p)
         except Exception as e:
             log.warning("Fiyatlar alınamadı: %s", e)
         return dict(self.last_prices)
 
+    @property
+    def label(self) -> str:
+        return "BIST" if self.s.piyasa == "bist" else "Kripto"
+
+    def _is_open(self) -> bool:
+        f = getattr(self.market, "is_open", None)
+        return True if f is None else bool(f(self.clock.now()))
+
+    def _index(self) -> dict[str, Any] | None:
+        f = getattr(self.market, "index_snapshot", None)
+        return f() if f else None
+
+    def _tradable(self, symbol: str) -> bool:
+        f = getattr(self.market, "tradable", None)
+        return True if f is None else bool(f(symbol))
+
+    def _company_news(self, symbols: list[str], limit: int = 4) -> dict[str, list[str]]:
+        """Her sembolün kendi haberleri (önbellekli). Haber kaynağı desteklemiyorsa boş."""
+        if not hasattr(self.news, "company_news"):
+            return {}
+        out = {}
+        for sym in symbols[:12]:
+            q = self.market.news_query(sym) if hasattr(self.market, "news_query") else f"{sym.split('/')[0]} kripto"
+            try:
+                hs = self.news.company_news(sym, q, limit=limit)
+            except Exception as e:
+                log.info("%s haberleri alınamadı: %s", sym, e)
+                continue
+            if hs:
+                out[sym] = [f"{h['baslik']} ({h['kaynak']}, {h['zaman']})" for h in hs]
+        return out
+
     # ------------------------------------------------------------ ana döngü
     def run_cycle(self) -> str:
         """Tam döngü: veri topla, yapay zekâya sor, işlemleri uygula. Özet metin döner."""
         with self.lock:
+            is_open = self._is_open()
+            scan_due = self.scan_due()
+
+            # 1) Haberler (piyasa kapalıyken de: sabah taraması haberleri kullanır)
+            new_count = 0
+            try:
+                new_count = self.news.refresh()
+            except Exception as e:
+                log.warning("Haberler yenilenemedi: %s", e)
+            headlines = self.news.recent(hours=24, limit=20)
+            brief = None
+            if is_open or scan_due:
+                brief = self._research(headlines, new_count, self.tracked())
+
+            # 2) Günlük tarama: tüm listeden aday seç, takip listesini güncelle
+            if scan_due:
+                try:
+                    self.daily_scan(brief)
+                except Exception as e:
+                    self._error("Günlük tarama", e)
+
+            if not is_open:
+                self.reflect_pending()
+                return f"{self.label}: piyasa kapalı (seans dışı ya da tatil). Sadece haber/tarama yapıldı."
+
             symbols = self.tracked()
             snapshots: dict[str, dict] = {}
             for s in symbols:
@@ -102,32 +165,26 @@ class Agent:
                     log.warning("%s verisi alınamadı: %s", s, e)
             prices = {s: snap["fiyat"] for s, snap in snapshots.items() if snap.get("fiyat")}
             if not prices:
-                self._error("Piyasa verisi alma", RuntimeError("Hiçbir coinin fiyatı alınamadı (internet/borsa?)"))
+                self._error("Piyasa verisi alma", RuntimeError("Hiçbir sembolün fiyatı alınamadı (internet/borsa?)"))
                 return "Fiyat alınamadı."
+            index = self._index()
+            if index and index.get("fiyat") and self.s.kiyas_sembol not in prices:
+                prices[self.s.kiyas_sembol] = index["fiyat"]
             self.last_prices.update(prices)
             self.pf.ensure_benchmark(prices)
             self.pf.update_extremes(prices)
 
-            # 1) Önce stop-loss / kâr-al kontrolü (yapay zekâdan bağımsız)
+            # 3) Stop-loss / kâr-al kontrolü (yapay zekâdan bağımsız)
             lines = self._execute_stops(prices, snapshots)
-
-            # 2) Haberler
-            new_count = 0
-            try:
-                new_count = self.news.refresh()
-            except Exception as e:
-                log.warning("Haberler yenilenemedi: %s", e)
-            headlines = self.news.recent(hours=24, limit=20)
             fg = self.news.fear_greed()
-            brief = self._research(headlines, new_count, list(snapshots))
 
             if self.paused:
                 self.pf.record_equity(prices)
                 self.reflect_pending()
                 return "Ajan durdurulmuş; sadece stop kontrolü yapıldı."
 
-            # 3) Düşün
-            context = self._decision_context(snapshots, prices, headlines, fg, brief)
+            # 4) Düşün
+            context = self._decision_context(snapshots, prices, headlines, fg, brief, index)
             try:
                 decision = self.brain.decide(context)
             except Exception as e:
@@ -143,7 +200,7 @@ class Agent:
                  json.dumps(compact, ensure_ascii=False, default=str)),
             )
 
-            # 4) Uygula
+            # 5) Uygula
             results = self._execute_decision(decision, prices, snapshots, fg, headlines, decision_id)
             self.db.execute("UPDATE decisions SET results_json=? WHERE id=?",
                             (json.dumps(results, ensure_ascii=False, default=str), decision_id))
@@ -167,7 +224,7 @@ class Agent:
             should_notify = bool(lines or done)
             lines += done + skipped
 
-            # 5) Kapanan işlemlerden ders çıkar
+            # 6) Kapanan işlemlerden ders çıkar
             self.reflect_pending()
 
             if should_notify:
@@ -180,7 +237,7 @@ class Agent:
         """Hafif kontrol: sadece açık pozisyonların stop/kâr-al seviyeleri. Yapay zekâ çağırmaz."""
         with self.lock:
             open_syms = list(self.pf.positions())
-            if not open_syms:
+            if not open_syms or not self._is_open():
                 return
             try:
                 prices = self.market.prices(open_syms)
@@ -204,22 +261,34 @@ class Agent:
         if new_count == 0 and fresh:
             return saved["brief"]
         try:
-            brief = self.brain.research(headlines, symbols)
+            evren = self.market.universe_text() if hasattr(self.market, "universe_text") else None
+            brief = (self.brain.research(headlines, symbols, evren) if evren
+                     else self.brain.research(headlines, symbols))
             self.db.set("research_brief", {"ts": iso(self.clock.now()), "brief": brief})
             return brief
         except Exception as e:
             log.warning("Haber analizi yapılamadı, ham başlıklar kullanılacak: %s", e)
             return saved["brief"] if fresh else None
 
-    def _decision_context(self, snapshots, prices, headlines, fg, brief=None) -> dict[str, Any]:
+    def _decision_context(self, snapshots, prices, headlines, fg, brief=None, index=None) -> dict[str, Any]:
         local = self.clock.now().astimezone(self.s.tz)
-        return {
+        scan = self.db.get("tarama") or {}
+        ctx = {
             "zaman": local.strftime("%Y-%m-%d %H:%M (%A)"),
             "mod": "SANAL PARA - gerçek para yok",
+            "piyasa_turu": "Borsa İstanbul hisseleri (TL)" if self.s.piyasa == "bist" else "kripto (TRY pariteleri)",
             "portfoy": self.pf.summary(prices),
             "piyasa": snapshots,
             "mum_araligi": self.s.timeframe,
-            "korku_acgozluluk": fg,
+        }
+        if index:
+            ctx["endeks"] = {"BIST100": index}
+        if fg:
+            ctx["korku_acgozluluk"] = fg
+        if scan.get("tarih") == local.date().isoformat():
+            ctx["tarama"] = {"yorum": scan.get("yorum"), "secilenler": scan.get("secilenler")}
+        ctx["sirket_haberleri"] = self._company_news(list(snapshots))
+        return ctx | {
             # Araştırmacı çalıştıysa onun özeti + son 5 başlık; çalışmadıysa tüm başlıklar
             "haber_analizi": brief,
             "haberler_24s": headlines[:5] if brief else headlines,
@@ -277,7 +346,9 @@ class Agent:
             price = prices.get(sym)
             res = {"sembol": sym, "eylem": action, "durum": "reddedildi", "mesaj": ""}
             try:
-                if price is None:
+                if not self._tradable(sym):
+                    res["mesaj"] = f"⏭ {sym} endekstir, doğrudan alınıp satılamaz"
+                elif price is None:
                     res["mesaj"] = f"⏭ {sym} {action}: fiyat yok (takip listesinde mi?)"
                 elif action == "al":
                     pct = _num(a.get("oran_yuzde")) or 10.0
@@ -328,6 +399,96 @@ class Agent:
                 res["mesaj"] = f"⚠️ {sym} {action} uygulanamadı: {e}"
             results.append(res)
         return results
+
+    # ------------------------------------------------------------ günlük tarama
+    def scan_due(self) -> bool:
+        if not self.s.tarama_aktif or not hasattr(self.market, "universe") or not hasattr(self.brain, "screen"):
+            return False
+        local = self.clock.now().astimezone(self.s.tz)
+        if local.hour < self.s.tarama_saati:
+            return False
+        today = local.date().isoformat()
+        last = self.db.get("tarama") or {}
+        tries = self.db.get("tarama_deneme") or {}
+        if tries.get("tarih") == today and tries.get("n", 0) >= 3:
+            return False  # bugün 3 kez denendi, olmadı; yarın tekrar
+        return last.get("tarih") != today
+
+    def daily_scan(self, brief: dict[str, Any] | None = None) -> str:
+        """Tüm listeyi tarar, yapay zekâya en iyi adayları seçtirir ve takip listesini günceller.
+
+        Kullanıcının kendi eklediği semboller ve açık pozisyonlar listeden asla çıkarılmaz; sadece
+        önceki taramaların eklediği ve bugün seçilmeyen semboller çıkarılır."""
+        with self.lock:
+            local = self.clock.now().astimezone(self.s.tz)
+            today = local.date().isoformat()
+            tries = self.db.get("tarama_deneme") or {}
+            self.db.set("tarama_deneme", {"tarih": today, "n": (tries.get("n", 0) if tries.get("tarih") == today else 0) + 1})
+            universe = [self.normalize(x) for x in self.s.tarama_evren] or self.market.universe()
+            positions = list(self.pf.positions())
+            flagged, flag_notes = [], {}
+            for f in (brief or {}).get("firsat_semboller") or []:
+                sym = self.normalize(f.get("sembol", ""))
+                if sym in universe and sym not in flagged:
+                    flagged.append(sym)
+                    flag_notes[sym] = f"{f.get('etki', '')}: {f.get('neden', '')}"
+            cands = tara(self.market, universe, top=self.s.tarama_aday, min_turnover=self.s.tarama_min_ciro,
+                         must_include=positions + flagged)
+            if not cands:
+                raise RuntimeError("Tarama sonucu boş: fiyat verisi alınamadı")
+            for c in cands:
+                if c["sembol"] in flag_notes:
+                    c["haber_isareti"] = flag_notes[c["sembol"]]
+            prices = self._fresh_prices()
+            ctx = {
+                "tarih": local.strftime("%Y-%m-%d (%A)"),
+                "piyasa_turu": "Borsa İstanbul hisseleri" if self.s.piyasa == "bist" else "kripto",
+                "endeks": self._index(),
+                "adaylar": cands,
+                "sirket_haberleri": self._company_news([c["sembol"] for c in cands], limit=3),
+                "haber_analizi": brief,
+                "portfoy": self.pf.summary(prices),
+                "takip_listesi": self.mem.watchlist(),
+                "derslerim": self.mem.lessons_for([c["sembol"] for c in cands], limit=10),
+                "kullanici_talimatlari": self.mem.instructions(),
+            }
+            out = self.brain.screen(ctx, self.s.tarama_secim)
+
+            valid = {c["sembol"] for c in cands}
+            picks: list[dict[str, Any]] = []
+            for p in out.get("secilenler") or []:
+                sym = self.normalize(p.get("sembol", ""))
+                if sym in valid and sym not in {x["sembol"] for x in picks}:
+                    picks.append({"sembol": sym, "neden": p.get("neden", ""), "izleme_plani": p.get("izleme_plani", "")})
+            picks = picks[: self.s.tarama_secim]
+            chosen = {p["sembol"] for p in picks}
+
+            prev = self.db.get("tarama_eklenenler") or []
+            removed = [x for x in prev if x not in chosen and x not in positions]
+            for x in removed:
+                self.mem.remove_watch(x)
+            watch = set(self.mem.watchlist())
+            added = [p["sembol"] for p in picks if p["sembol"] not in watch]
+            for x in added:
+                self.mem.add_watch(x)
+            self.db.set("tarama_eklenenler", [x for x in prev if x not in removed] + added)
+            self.db.set("tarama", {"tarih": local.date().isoformat(), "yorum": out.get("yorum", ""),
+                                   "secilenler": picks, "aday_sayisi": len(cands)})
+
+            lines = [f"🔎 GÜNLÜK TARAMA ({len(universe)} sembol tarandı, {len(cands)} aday)", out.get("yorum", "")]
+            for p in picks:
+                lines.append(f"\n• {p['sembol']}: {p['neden']}")
+                if p["izleme_plani"]:
+                    lines.append(f"   ↳ {p['izleme_plani']}")
+            if not picks:
+                lines.append("\nBugün izlemeye değer aday bulunamadı.")
+            if added:
+                lines.append(f"\n➕ Takibe eklendi: {', '.join(added)}")
+            if removed:
+                lines.append(f"➖ Takipten çıktı: {', '.join(removed)}")
+            text = "\n".join(x for x in lines if x is not None)
+            self.notify(text)
+            return text
 
     # ------------------------------------------------------------ ders çıkarma
     def reflect_pending(self) -> int:
@@ -496,8 +657,7 @@ class Agent:
             f"💼 Toplam varlık: {_fmt(s['toplam_varlik'])} (başlangıç {_fmt(s['baslangic'])})",
             f"📈 Toplam: %{s['toplam_getiri_yuzde']:.2f} | Bugün: %{s['bugunku_getiri_yuzde']:.2f}",
             f"💵 Nakit: {_fmt(s['nakit'])}",
-            *([f"⚖️ Kıyas: BTC tutsaydım %{s['kiyas']['btc_tutsaydim_yuzde']} | Sepet %{s['kiyas']['sepet_tutsaydim_yuzde']}"]
-              if s.get("kiyas") else []),
+            *([self._kiyas_line(s["kiyas"])] if s.get("kiyas") else []),
             f"🧠 Beyin: {self.brain.name} | Durum: {'⏸ durduruldu' if self.paused else '▶️ aktif'}",
         ]
         if s["pozisyonlar"]:
@@ -509,15 +669,22 @@ class Agent:
             lines.append("\nAçık pozisyon yok.")
         return "\n".join(lines)
 
+    @staticmethod
+    def _kiyas_line(k: dict[str, Any]) -> str:
+        if "endeks_tutsaydim_yuzde" in k:
+            return f"⚖️ Kıyas: BIST 100 tutsaydım %{k['endeks_tutsaydim_yuzde']} | Sepet %{k['sepet_tutsaydim_yuzde']}"
+        return f"⚖️ Kıyas: BTC tutsaydım %{k['btc_tutsaydim_yuzde']} | Sepet %{k['sepet_tutsaydim_yuzde']}"
+
     def performance_text(self) -> str:
         p = self.pf.performance(self._fresh_prices())
         k = p["kiyas"] or {}
         def f(x, suffix="%"):
             return "-" if x is None else f"{x}{suffix}"
         lines = [
-            f"📊 PERFORMANS (başlangıç: {k.get('baslangic', '-')})",
+            f"📊 {self.label.upper()} PERFORMANS (başlangıç: {k.get('baslangic', '-')})",
             f"Bot getirisi:        {f(p['toplam_getiri_yuzde'])}",
-            f"BTC tutsaydım:       {f(k.get('btc_tutsaydim_yuzde'))}",
+            (f"BIST 100 tutsaydım:  {f(k.get('endeks_tutsaydim_yuzde'))}" if "endeks_tutsaydim_yuzde" in k
+             else f"BTC tutsaydım:       {f(k.get('btc_tutsaydim_yuzde'))}"),
             f"Sepet tutsaydım:     {f(k.get('sepet_tutsaydim_yuzde'))}",
             f"En büyük düşüş:      {f(p['en_buyuk_dusus_yuzde'])}",
             f"Kapanan işlem:       {p['kapanan_islem']}",

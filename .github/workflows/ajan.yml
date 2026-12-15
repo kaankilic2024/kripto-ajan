@@ -1,4 +1,5 @@
 name: Kripto Ajan
+# Kripto ajanı + BIST ajanı (BIST_AKTIF varsayılan açık). Her ikisinin hafızası ayrı dosyada.
 
 on:
   schedule:
@@ -15,7 +16,7 @@ concurrency:
 jobs:
   calistir:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -34,12 +35,20 @@ jobs:
           key: ajan-db-${{ github.run_id }}
           restore-keys: ajan-db-
 
+      - name: BIST hafızasını geri yükle
+        uses: actions/cache/restore@v4
+        with:
+          path: veri/bist.db
+          key: bist-db-${{ github.run_id }}
+          restore-keys: bist-db-
+
       - name: Ajan döngüsü
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BIST_AKTIF: ${{ vars.BIST_AKTIF || '1' }}
         run: python -m ajan --gorev
 
       - name: Hafızayı kaydet
@@ -49,6 +58,13 @@ jobs:
           path: veri/ajan.db
           key: ajan-db-${{ github.run_id }}
 
+      - name: BIST hafızasını kaydet
+        if: always() && hashFiles('veri/bist.db') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: veri/bist.db
+          key: bist-db-${{ github.run_id }}
+
       - name: Günlük yedek (gece 23'te hafızayı repoya işle)
         if: always()
         run: |
@@ -56,6 +72,7 @@ jobs:
             git config user.name "kripto-ajan"
             git config user.email "kripto-ajan@users.noreply.github.com"
             git add -f veri/ajan.db
+            if [ -f veri/bist.db ]; then git add -f veri/bist.db; fi
             git diff --cached --quiet || git commit -m "Hafıza yedeği $(TZ=Europe/Istanbul date +%F)"
             git pull --rebase -q && git push -q || echo "yedek gönderilemedi"
           fi

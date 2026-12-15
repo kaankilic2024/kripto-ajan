@@ -26,6 +26,11 @@ kendine bıraktığın NOTLAR ve son kararların.
    Performansın "kiyas" alanındaki "sadece tutsaydım" getirisiyle karşılaştırılıyor; onu geçemeyen strateji işe yaramaz.
 9. Sonraki döngülerde hatırlaman gerekenleri (izlediğin seviyeler, beklediğin olaylar) `kendime_notlar`a yaz.
 10. Tüm metinleri Türkçe, kısa ve net yaz.
+11. `sirket_haberleri` her sembolün kendine özel son haberleridir; `tarama` bugünkü tarayıcı sonucudur
+    (neden seçildiği ve izleme planı). `piyasa` içindeki `gunluk` alanı (varsa) günlük grafiğin özetidir;
+    saatlik sinyali günlük trendle birlikte değerlendir.
+12. Aşağıdaki BİLGİ REHBERİ senin temel eğitimindir; kararlarını ona göre ver (özellikle risk:ödül en az 2,
+    kademeli çıkış: ilk hedefte kısmi sat, kalan için stopu yukarı taşı).
 
 Kararını MUTLAKA `karar_ver` aracıyla bildir. Hiç işlem yapmayacaksan `islemler` listesini boş bırak."""
 
@@ -221,6 +226,8 @@ ARASTIRMA_SISTEM = """Sen bir kripto piyasası haber analistisin. Görevin, kara
 - Aynı olayı anlatan haberleri tek maddede birleştir.
 - Her önemli haber için etkisini (olumlu/olumsuz/nötr), ilgili coinleri ve önemini (1-5) belirt.
 - Emin olmadığın şeyi abartma; başlık kesin bilgi vermiyorsa "belirsiz" de.
+- Sana tüm sembol listesi verildiyse, haberlerin dolaylı etkileyeceği varlıkları da düşün
+  (örn. petrol fiyatı → rafineri ve havayolu; faiz kararı → bankalar) ve `firsat_semboller`e yaz.
 Türkçe, kısa yaz. Sonucu `haber_analizi_kaydet` aracıyla bildir."""
 
 ARASTIRMA_ARACI = {
@@ -244,7 +251,126 @@ ARASTIRMA_ARACI = {
                     "required": ["olay", "etki", "onem"],
                 },
             },
+            "firsat_semboller": {
+                "type": "array",
+                "description": "Haberlerden etkilenebilecek, takip listesinde OLMAYAN semboller (en fazla 5). "
+                               "Sadece verilen listedeki sembolleri yaz.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "sembol": {"type": "string"},
+                        "neden": {"type": "string", "description": "Hangi haber, nasıl etkiler (1 cümle)"},
+                        "etki": {"type": "string", "enum": ["olumlu", "olumsuz", "belirsiz"]},
+                    },
+                    "required": ["sembol", "neden", "etki"],
+                },
+            },
         },
         "required": ["genel_duygu", "ozet", "onemli_haberler"],
     },
 }
+
+
+TARAMA_SISTEM = """Sen bir portföy yöneticisinin sabah toplantısındaki analistisin. Tarayıcı tüm listeyi günlük grafikte
+puanladı ve aday listesi çıkardı. Görevin: bugün yakından izlenecek en fazla {secim} sembolü seçmek.
+
+Değerlendir:
+- Teknik puan ve sinyaller (trend, RSI, hacim, endekse göre güç). Puan yüksek diye seçme; aşırı ısınmış
+  (RSI 75+) ve zirveden yeni dönenlerde dikkatli ol.
+- Şirket/coin haberleri ve genel haber analizi. Haberle teknik aynı yöndeyse güçlü aday.
+- Haber analistinin işaret ettiği (firsat) semboller: haber gerçekten etkiliyor mu?
+- Mevcut portföy: aynı sektörden çok pozisyon olmasın.
+- Derslerin ve kullanıcı talimatların.
+Hisselerde bildiğin genel temel analiz bilgisini (sektör, iş modeli, döviz geliri, borçluluk) kullanabilirsin
+ama kesin rakam uydurma.
+
+Her seçim için kısa neden ve izleme planı yaz (hangi seviyede/koşulda alım düşünülür, hangi seviye tezi bozar).
+Hiçbiri uygun değilse boş liste dönebilirsin. Türkçe, kısa yaz. Sonucu `tarama_sonucu` aracıyla bildir."""
+
+TARAMA_ARACI = {
+    "name": "tarama_sonucu",
+    "description": "Bugün yakından izlenecek sembolleri ve nedenlerini kaydeder.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "yorum": {"type": "string", "description": "Genel piyasa tablosu, 1-3 cümle."},
+            "secilenler": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "sembol": {"type": "string"},
+                        "neden": {"type": "string"},
+                        "izleme_plani": {"type": "string"},
+                    },
+                    "required": ["sembol", "neden"],
+                },
+            },
+        },
+        "required": ["yorum", "secilenler"],
+    },
+}
+
+
+# ---------------------------------------------------------------- piyasaya göre paket
+
+def _rehber() -> str:
+    from pathlib import Path
+
+    f = Path(__file__).resolve().parent.parent / "bilgi" / "rehber.md"
+    try:
+        return f.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+_BIST_DEGISIM = [
+    ("kripto para portföy yöneticisi", "Borsa İstanbul (BIST) hisse senedi portföy yöneticisi"),
+    ("takip edilen coinlerin teknik özeti", "takip edilen hisselerin teknik özeti ve BIST 100 endeksinin durumu (`endeks`)"),
+    ("korku/açgözlülük endeksi, geçmiş", "geçmiş"),
+    ("kişisel kripto ajanısın", "kişisel Borsa İstanbul hisse ajanısın"),
+    ("(örn: \"DOGE'u da izle\")", "(örn: \"ASELS'i de izle\")"),
+    ("Sen bir kripto piyasası haber analistisin", "Sen bir Borsa İstanbul ve Türkiye ekonomisi haber analistisin"),
+    ("(düzenleme, ETF akışları, büyük borsa/protokol olayları,\n  makro veriler, faiz kararları, büyük hack'ler)",
+     "(KAP bildirimleri, bilanço, ihale/sözleşme, sermaye artırımı, temettü,\n"
+     "  TCMB faiz kararları, enflasyon, kur, emtia fiyatları, siyasi gelişmeler)"),
+]
+
+BIST_EK = """
+
+BORSA İSTANBUL NOTLARI:
+- Sadece seans saatinde (hafta içi 10:00-18:00) karar istenir. Fiyatlar ~15 dk gecikmeli olabilir.
+- Semboller hisse kodudur (THYAO, ASELS...). Sembol yazarken sadece kodu yaz.
+- `endeks` alanı BIST 100'dür; endeks düşüş trendindeyse alımlarda daha seçici ol.
+- Hisseler kriptoya göre daha yavaş hareket eder; saatlik gürültüye göre sık al-sat yapma, günlük resme bak."""
+
+
+def paket(piyasa: str = "kripto"):
+    """Piyasaya uygun prompt setini döner. Kripto için mevcut metinler + rehber; BIST için uyarlanmış hali."""
+    import copy
+    from types import SimpleNamespace
+
+    names = ["KARAR_SISTEM", "KARAR_ARACI", "DERS_SISTEM", "DERS_ARACI", "RAPOR_SISTEM", "RAPOR_ARACI",
+             "BIRLESTIR_SISTEM", "BIRLESTIR_ARACI", "SOHBET_SISTEM", "SOHBET_ARACLARI",
+             "ARASTIRMA_SISTEM", "ARASTIRMA_ARACI", "TARAMA_SISTEM", "TARAMA_ARACI"]
+    g = globals()
+    p = SimpleNamespace(**{n: copy.deepcopy(g[n]) for n in names})
+    p.piyasa = piyasa
+    if piyasa == "bist":
+        for n in ("KARAR_SISTEM", "SOHBET_SISTEM", "ARASTIRMA_SISTEM"):
+            text = getattr(p, n)
+            for a, b in _BIST_DEGISIM:
+                text = text.replace(a, b)
+            setattr(p, n, text)
+        p.KARAR_SISTEM += BIST_EK
+        p.DERS_SISTEM = p.DERS_SISTEM.replace("coin kısaltması (btc, eth...)", "hisse kodu (thyao, asels...) ve/veya sektör")
+        for t in p.SOHBET_ARACLARI:
+            t["description"] = t["description"].replace("coin", "hisse").replace("DOGE veya DOGE/TRY", "ASELS")
+        p.KARAR_ARACI["input_schema"]["properties"]["islemler"]["items"]["properties"]["sembol"]["description"] = "Örn: THYAO"
+        p.ARASTIRMA_ARACI["input_schema"]["properties"]["onemli_haberler"]["items"]["properties"]["ilgili_coinler"][
+            "description"] = "İlgili hisse kodları"
+    rehber = _rehber()
+    if rehber:
+        p.KARAR_SISTEM += "\n\n=== BİLGİ REHBERİ ===\n" + rehber
+        p.TARAMA_SISTEM += "\n\n=== BİLGİ REHBERİ ===\n" + rehber
+    return p

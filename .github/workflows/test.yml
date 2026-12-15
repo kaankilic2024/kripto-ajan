@@ -1,0 +1,33 @@
+name: Test
+
+# main dışındaki dallara her gönderimde: testler + BIST/haber bağlantı kontrolü.
+# Gizli anahtar kullanmaz, Telegram'a mesaj atmaz, ajanın hafızasına dokunmaz.
+on:
+  push:
+    branches-ignore: [main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BRAIN: mock
+      DB_PATH: /tmp/test-ajan.db
+      BIST_DB_PATH: /tmp/test-bist.db
+      LOG_DIR: /tmp/loglar
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -q -r requirements.txt
+      - name: Testler
+        run: python -m pytest -q
+      - name: BIST bağlantı kontrolü
+        run: python -m ajan --kontrol --piyasa bist
+      - name: BIST tam tarama denemesi (deneme beyni)
+        run: python -m ajan --tara --piyasa bist
+      - name: Kripto tarama denemesi (deneme beyni)
+        run: python -m ajan --tara

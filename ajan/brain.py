@@ -10,7 +10,7 @@ import json
 import logging
 from typing import Any, Callable
 
-from . import prompts as P
+from . import prompts
 
 log = logging.getLogger(__name__)
 
@@ -21,6 +21,7 @@ def _dump(obj: Any) -> str:
 
 class ClaudeBrain:
     name = "claude"
+    P = prompts.paket("kripto")
 
     def __init__(self, api_key: str, model: str, research_model: str | None = None):
         import anthropic
@@ -49,24 +50,32 @@ class ClaudeBrain:
 
     def decide(self, context: dict[str, Any]) -> dict[str, Any]:
         user = "Güncel durum aşağıda. Analiz et ve kararını ver.\n\n" + _dump(context)
-        return self._tool_call(P.KARAR_SISTEM, user, P.KARAR_ARACI)
+        return self._tool_call(self.P.KARAR_SISTEM, user, self.P.KARAR_ARACI)
 
-    def research(self, headlines: list[dict[str, Any]], symbols: list[str]) -> dict[str, Any]:
-        user = (f"Takip edilen coinler: {', '.join(symbols)}\nSon 24 saatin haberleri:\n\n" + _dump(headlines))
-        return self._tool_call(P.ARASTIRMA_SISTEM, user, P.ARASTIRMA_ARACI, max_tokens=1500,
+    def research(self, headlines: list[dict[str, Any]], symbols: list[str], evren: str | None = None) -> dict[str, Any]:
+        user = f"Takip listesi: {', '.join(symbols)}\n"
+        if evren:
+            user += f"Tüm sembol listesi (fırsat aramak için): {evren}\n"
+        user += "Son 24 saatin haberleri:\n\n" + _dump(headlines)
+        return self._tool_call(self.P.ARASTIRMA_SISTEM, user, self.P.ARASTIRMA_ARACI, max_tokens=2000,
                                model=self.research_model)
+
+    def screen(self, context: dict[str, Any], picks: int = 4) -> dict[str, Any]:
+        user = "Bugünkü tarama adayları ve bağlam aşağıda. Seçimini yap.\n\n" + _dump(context)
+        system = self.P.TARAMA_SISTEM.replace("{secim}", str(picks))
+        return self._tool_call(system, user, self.P.TARAMA_ARACI, max_tokens=2500)
 
     def reflect(self, info: dict[str, Any]) -> dict[str, Any]:
         user = "Kapanan işlem ve bağlamı aşağıda. Analiz et ve ders çıkar.\n\n" + _dump(info)
-        return self._tool_call(P.DERS_SISTEM, user, P.DERS_ARACI, max_tokens=2000)
+        return self._tool_call(self.P.DERS_SISTEM, user, self.P.DERS_ARACI, max_tokens=2000)
 
     def daily_report(self, context: dict[str, Any]) -> dict[str, Any]:
         user = "Bugünün verileri aşağıda. Gün sonu raporunu yaz.\n\n" + _dump(context)
-        return self._tool_call(P.RAPOR_SISTEM, user, P.RAPOR_ARACI, max_tokens=2000)
+        return self._tool_call(self.P.RAPOR_SISTEM, user, self.P.RAPOR_ARACI, max_tokens=2000)
 
     def consolidate(self, lessons: list[dict[str, Any]]) -> dict[str, Any]:
         user = "Mevcut ders listesi aşağıda. Sadeleştir.\n\n" + _dump(lessons)
-        return self._tool_call(P.BIRLESTIR_SISTEM, user, P.BIRLESTIR_ARACI, max_tokens=4000)
+        return self._tool_call(self.P.BIRLESTIR_SISTEM, user, self.P.BIRLESTIR_ARACI, max_tokens=4000)
 
     def chat(
         self,
@@ -75,7 +84,7 @@ class ClaudeBrain:
         message: str,
         execute_tool: Callable[[str, dict], str],
     ) -> str:
-        system = P.SOHBET_SISTEM + "\n\nGÜNCEL BAĞLAM:\n" + _dump(context)
+        system = self.P.SOHBET_SISTEM + "\n\nGÜNCEL BAĞLAM:\n" + _dump(context)
         # Geçmişi user/assistant sırasına oturt (API art arda aynı rolü kabul etmez)
         msgs: list[dict[str, Any]] = []
         for h in history:
@@ -93,7 +102,7 @@ class ClaudeBrain:
 
         for _ in range(5):  # araç kullanımı için en fazla 5 tur
             resp = self.client.messages.create(
-                model=self.model, max_tokens=1500, system=system, tools=P.SOHBET_ARACLARI, messages=msgs
+                model=self.model, max_tokens=1500, system=system, tools=self.P.SOHBET_ARACLARI, messages=msgs
             )
             if resp.stop_reason == "tool_use":
                 msgs.append({"role": "assistant", "content": resp.content})
@@ -183,13 +192,13 @@ class GeminiBrain(ClaudeBrain):
     def chat(self, context, history, message, execute_tool) -> str:
         from google.genai import types
 
-        system = P.SOHBET_SISTEM + "\n\nGÜNCEL BAĞLAM:\n" + _dump(context)
+        system = self.P.SOHBET_SISTEM + "\n\nGÜNCEL BAĞLAM:\n" + _dump(context)
         contents = []
         for h in history:
             role = "model" if h["role"] == "assistant" else "user"
             contents.append(types.Content(role=role, parts=[types.Part(text=h["text"])]))
         contents.append(types.Content(role="user", parts=[types.Part(text=message)]))
-        config = self._config(system, P.SOHBET_ARACLARI, 1500)
+        config = self._config(system, self.P.SOHBET_ARACLARI, 1500)
         for _ in range(5):
             resp = self._generate(self.model, contents, config)
             calls = resp.function_calls or []
@@ -238,9 +247,15 @@ class MockBrain:
             "kendime_notlar": [],
         }
 
-    def research(self, headlines, symbols) -> dict[str, Any]:
+    def research(self, headlines, symbols, evren=None) -> dict[str, Any]:
         return {"genel_duygu": "notr", "ozet": f"[Deneme beyni] {len(headlines)} haber var, analiz yapılmadı.",
                 "onemli_haberler": []}
+
+    def screen(self, context: dict[str, Any], picks: int = 4) -> dict[str, Any]:
+        best = sorted(context.get("adaylar", []), key=lambda a: -a.get("puan", 0))[:picks]
+        return {"yorum": f"[Deneme beyni] {len(context.get('adaylar', []))} aday içinden puanı en yüksekler seçildi.",
+                "secilenler": [{"sembol": a["sembol"], "neden": ", ".join(a.get("sinyaller", [])) or "yüksek puan",
+                                "izleme_plani": "Trend sürerse geri çekilmede alım düşünülür."} for a in best]}
 
     def reflect(self, info: dict[str, Any]) -> dict[str, Any]:
         sym = info["sembol"].split("/")[0].lower()
@@ -296,7 +311,10 @@ class MockBrain:
 
 def make_brain(settings) -> ClaudeBrain | MockBrain:
     if settings.brain == "gemini":
-        return GeminiBrain(settings.gemini_api_key, settings.gemini_model, settings.gemini_research_model)
-    if settings.brain == "claude":
-        return ClaudeBrain(settings.anthropic_api_key, settings.model, settings.research_model)
-    return MockBrain()
+        brain = GeminiBrain(settings.gemini_api_key, settings.gemini_model, settings.gemini_research_model)
+    elif settings.brain == "claude":
+        brain = ClaudeBrain(settings.anthropic_api_key, settings.model, settings.research_model)
+    else:
+        return MockBrain()
+    brain.P = prompts.paket(getattr(settings, "piyasa", "kripto"))
+    return brain

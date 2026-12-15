@@ -4,6 +4,9 @@
   python -m ajan --demo     → internetsiz deneme: sahte piyasada 1 haftalık simülasyon (birkaç saniye)
   python -m ajan --tek      → gerçek fiyatlarla tek bir analiz döngüsü yapıp çıkar
   python -m ajan --kontrol  → ayarları ve bağlantıları (borsa, haber, yapay zekâ, Telegram) test eder
+
+BIST_AKTIF=1 (varsayılan) iken kripto ajanının yanında ayrı bakiyeli bir Borsa İstanbul ajanı da çalışır.
+Sadece BIST ajanıyla çalışmak için komutlara --piyasa bist ekle (örn: python -m ajan --tek --piyasa bist).
 """
 from __future__ import annotations
 
@@ -17,12 +20,13 @@ from datetime import datetime, timedelta, timezone
 from logging.handlers import RotatingFileHandler
 
 from .agent import Agent
+from .bist import BistMarket
 from .brain import MockBrain, make_brain
-from .config import PROJE_KOKU, Clock, Settings, load_settings
+from .config import PROJE_KOKU, Clock, Settings, bist_settings, load_settings
 from .db import DB
 from .market import FakeMarket, Market
-from .news import FakeNews, News
-from .telegram_bot import Telegram, make_handler
+from .news import BistNews, FakeNews, News
+from .telegram_bot import Telegram, make_handler, make_router
 
 log = logging.getLogger("ajan")
 
@@ -63,33 +67,65 @@ class FakeClock:
 # ------------------------------------------------------------------ canlı
 
 
-def build_live(settings: Settings) -> tuple[Agent, Telegram]:
+def build_agent(settings: Settings, tg: Telegram, clock, prefix: str = "") -> Agent:
+    db = tg.db if settings.db_path == getattr(tg.db, "path", None) else DB(settings.db_path)
+    if settings.piyasa == "bist":
+        market = BistMarket(settings.tarama_evren or None, settings.timeframe)
+        news = BistNews(db, settings.news_feeds, clock)
+    else:
+        market = Market(settings.exchange, settings.timeframe)
+        news = News(db, settings.news_feeds, clock)
+    notify = (lambda text: tg.send(prefix + text)) if prefix else tg.send
+    return Agent(settings, db, market=market, news=news, brain=make_brain(settings), clock=clock, notify=notify)
+
+
+def build_all(settings: Settings) -> tuple[dict[str, Agent], Telegram]:
+    """Ana ajan (kripto ya da --piyasa bist ile BIST) ve açıksa yanında BIST ajanı."""
     db = DB(settings.db_path)
+    db.path = settings.db_path
     clock = Clock()
     tg = Telegram(settings.telegram_token, settings.telegram_chat_id, db)
-    agent = Agent(
-        settings, db,
-        market=Market(settings.exchange, settings.timeframe),
-        news=News(db, settings.news_feeds, clock),
-        brain=make_brain(settings),
-        clock=clock,
-        notify=tg.send,
-    )
-    return agent, tg
+    both = settings.piyasa == "kripto" and settings.bist_aktif
+    agents = {settings.piyasa: build_agent(settings, tg, clock, "🪙 KRİPTO\n" if both else "")}
+    if both:
+        try:
+            agents["bist"] = build_agent(bist_settings(settings), tg, clock, "📈 BIST\n")
+        except Exception:
+            log.exception("BIST ajanı başlatılamadı, sadece kripto çalışacak")
+    return agents, tg
+
+
+def build_live(settings: Settings) -> tuple[Agent, Telegram]:
+    agents, tg = build_all(replace_settings(settings, bist_aktif=False))
+    return next(iter(agents.values())), tg
+
+
+def replace_settings(settings: Settings, **kw) -> Settings:
+    from dataclasses import replace
+
+    return replace(settings, **kw)
+
+
+def telegram_handler(agents: dict[str, Agent]):
+    handlers = {name: make_handler(a) for name, a in agents.items()}
+    default = next(iter(agents))
+    return handlers[default] if len(handlers) == 1 else make_router(handlers, default)
 
 
 def run_live(settings: Settings) -> None:
-    agent, tg = build_live(settings)
+    agents, tg = build_all(settings)
     stop = threading.Event()
     if tg.enabled:
-        threading.Thread(target=tg.poll_forever, args=(make_handler(agent), stop), daemon=True).start()
+        threading.Thread(target=tg.poll_forever, args=(telegram_handler(agents), stop), daemon=True).start()
     else:
         log.warning("TELEGRAM_BOT_TOKEN boş: bildirimler sadece bu pencereye/loga yazılacak.")
-    if agent.brain.name == "mock":
-        log.warning("ANTHROPIC_API_KEY boş: DENEME BEYNİ ile çalışılıyor (basit kurallar, yapay zekâ yok).")
+    first = next(iter(agents.values()))
+    if first.brain.name == "mock":
+        log.warning("Yapay zekâ anahtarı yok: DENEME BEYNİ ile çalışılıyor (basit kurallar, yapay zekâ yok).")
 
-    tg.send(f"🚀 Ajan başladı\nBeyin: {agent.brain.name} | Borsa: {settings.exchange}\n"
-            f"Takip: {', '.join(agent.tracked())}\nHer {settings.cycle_minutes} dk'da analiz. Komutlar: /yardim")
+    tg.send(f"🚀 Ajan başladı\nBeyin: {first.brain.name} | Piyasalar: {', '.join(a.label for a in agents.values())}\n"
+            + "\n".join(f"{a.label} takip: {', '.join(a.tracked())}" for a in agents.values())
+            + f"\nHer {settings.cycle_minutes} dk'da analiz. Komutlar: /yardim")
     log.info("Ajan çalışıyor. Durdurmak için Ctrl+C.")
 
     next_cycle = 0.0
@@ -97,23 +133,26 @@ def run_live(settings: Settings) -> None:
     try:
         while True:
             now = time.time()
-            if now >= next_cycle:
+            for agent in agents.values():
+                if now >= next_cycle:
+                    try:
+                        log.info("%s döngü sonucu:\n%s", agent.label, agent.run_cycle())
+                    except Exception:
+                        log.exception("Döngü hatası")
+                elif now >= next_check:
+                    try:
+                        agent.price_check()
+                    except Exception:
+                        log.exception("Fiyat kontrolü hatası")
                 try:
-                    log.info("Döngü sonucu:\n%s", agent.run_cycle())
+                    agent.maybe_daily_report()
                 except Exception:
-                    log.exception("Döngü hatası")
+                    log.exception("Rapor hatası")
+            if now >= next_cycle:
                 next_cycle = now + settings.cycle_minutes * 60
                 next_check = now + settings.price_check_minutes * 60
             elif now >= next_check:
-                try:
-                    agent.price_check()
-                except Exception:
-                    log.exception("Fiyat kontrolü hatası")
                 next_check = now + settings.price_check_minutes * 60
-            try:
-                agent.maybe_daily_report()
-            except Exception:
-                log.exception("Rapor hatası")
             time.sleep(15)
     except KeyboardInterrupt:
         stop.set()
@@ -122,15 +161,21 @@ def run_live(settings: Settings) -> None:
 
 
 def run_task(settings: Settings) -> None:
-    """Zamanlanmış tek çalışma: döngü + (saati geldiyse) gün sonu raporu + bekleyen Telegram mesajları."""
-    agent, tg = build_live(settings)
-    print(agent.run_cycle())
-    agent.maybe_daily_report()
+    """Zamanlanmış tek çalışma: her ajan için döngü + (saati geldiyse) gün sonu raporu,
+    sonra bekleyen Telegram mesajları. Bir ajanın hatası diğerini durdurmaz."""
+    agents, tg = build_all(settings)
+    for agent in agents.values():
+        try:
+            print(f"[{agent.label}]", agent.run_cycle())
+            agent.maybe_daily_report()
+        except Exception:
+            log.exception("%s görevi hata verdi", agent.label)
     if tg.enabled and tg.chat_id:
-        tg.process_pending(make_handler(agent))
-    agent.db.conn.execute("VACUUM")
-    print()
-    print(agent.performance_text())
+        tg.process_pending(telegram_handler(agents))
+    for agent in agents.values():
+        agent.db.conn.execute("VACUUM")
+        print()
+        print(agent.performance_text())
 
 
 def run_once(settings: Settings) -> None:
@@ -156,7 +201,12 @@ def run_demo(settings: Settings, cycles: int, use_claude: bool) -> None:
     def show(text: str) -> None:
         print(f"\n[{clock.now().astimezone(settings.tz):%d.%m %H:%M}] {text}")
 
-    agent = Agent(settings, db, FakeMarket(settings.symbols, clock), FakeNews(db, clock, rng), brain, clock, show)
+    market = FakeMarket(settings.symbols, clock)
+    if settings.piyasa == "bist":
+        from .bist import normalize
+
+        market.normalize = normalize  # hisse kodları "/TRY" eki almaz
+    agent = Agent(settings, db, market, FakeNews(db, clock, rng), brain, clock, show)
     print(f"DEMO: sahte piyasada {cycles} saatlik simülasyon, beyin = {brain.name}. Gerçek para/veri yok.")
     for _ in range(cycles):
         clock.advance(60)
@@ -178,9 +228,44 @@ def run_demo(settings: Settings, cycles: int, use_claude: bool) -> None:
 # ------------------------------------------------------------------ kontrol
 
 
+def check_bist(b: Settings) -> None:
+    """BIST veri, haber ve tarama bağlantılarını dener."""
+    import feedparser
+    import requests
+
+    from .tarayici import scan
+
+    ok, bad = "✅", "❌"
+    print(f"\n--- BIST ajanı (takip: {', '.join(b.symbols)}) ---")
+    m = BistMarket(b.tarama_evren or None)
+    try:
+        t = m.ticker("XU100")
+        print(f"{ok} BIST 100 endeksi: {t['price']} (son veri: {t['time']})")
+        c = m.candles(b.symbols[0])
+        d = m.daily_candles(b.symbols[0])
+        print(f"{ok} {b.symbols[0]}: {len(c)} saatlik, {len(d)} günlük mum | fiyat {m.ticker(b.symbols[0])['price']}")
+        print(f"{'✅' if m.is_open(Clock().now()) else 'ℹ️'} Seans şu an {'açık' if m.is_open(Clock().now()) else 'kapalı'}")
+        res = scan(m, m.universe()[:8], top=5)
+        print(f"{ok if res else bad} Tarama denemesi (8 hisse): " + ", ".join(f"{r['sembol']} {r['puan']}" for r in res))
+    except Exception as e:
+        print(f"{bad} BIST verisi alınamadı: {e}")
+    for url in b.news_feeds:
+        try:
+            r = requests.get(url, timeout=15, headers={"User-Agent": "Mozilla/5.0"})
+            n = len(feedparser.parse(r.content).entries)
+            print(f"{ok if n else bad} Haber: {url[:80]} → {n} haber")
+        except Exception as e:
+            print(f"{bad} Haber: {url[:80]} → {e}")
+    hs = BistNews(DB(":memory:"), [], Clock()).company_news("THYAO", m.news_query("THYAO"))
+    print(f"{ok if hs else bad} Şirket haberi (THYAO): {hs[0]['baslik'] if hs else 'bulunamadı'}")
+
+
 def run_check(settings: Settings) -> None:
     ok = "✅"
     bad = "❌"
+    if settings.piyasa == "bist":
+        check_bist(settings)
+        return
     print(f"Borsa: {settings.exchange} | Takip: {', '.join(settings.symbols)} | Beyin: {settings.brain}")
 
     try:
@@ -208,6 +293,9 @@ def run_check(settings: Settings) -> None:
 
     fg = News(DB(":memory:"), [], Clock()).fear_greed()
     print(f"{ok if fg else bad} Korku/Açgözlülük endeksi: {fg}")
+
+    if settings.piyasa == "bist" or settings.bist_aktif:
+        check_bist(bist_settings(settings) if settings.piyasa != "bist" else settings)
 
     if settings.anthropic_api_key:
         try:
@@ -259,12 +347,20 @@ def main() -> None:
     p.add_argument("--tek", action="store_true", help="tek döngü çalıştır ve çık")
     p.add_argument("--kontrol", action="store_true", help="bağlantıları test et")
     p.add_argument("--performans", action="store_true", help="performans raporu ve son işlemler")
+    p.add_argument("--tara", action="store_true", help="günlük taramayı şimdi çalıştır ve sonucu yaz")
     p.add_argument("--gorev", action="store_true", help="tek görev (GitHub Actions gibi zamanlanmış çalışma için)")
+    p.add_argument("--piyasa", choices=["kripto", "bist"], default="kripto",
+                   help="sadece bu piyasanın ajanı (varsayılan: kripto + açıksa BIST)")
     p.add_argument("-v", "--detay", action="store_true", help="ayrıntılı log")
     args = p.parse_args()
 
     settings = load_settings()
+    if args.piyasa == "bist":
+        settings = bist_settings(settings)
     if args.demo:
+        if settings.piyasa == "bist":
+            settings.symbols = ["THYAO", "ASELS", "BIMAS"]
+            settings.tarama_min_ciro = 0  # sahte piyasada hacim anlamsız
         settings.db_path = PROJE_KOKU / "veri" / "demo.db"
     setup_logging(settings, args.detay)
     if args.demo:
@@ -273,14 +369,24 @@ def main() -> None:
     elif args.kontrol:
         run_check(settings)
     elif args.performans:
+        agents, _ = build_all(settings)
+        for agent in agents.values():
+            print(agent.performance_text())
+            print()
+            print(agent.status_text())
+            print()
+            print(agent.trades_text(15))
+            print()
+            print(agent.lessons_text())
+            print("\n" + "=" * 60 + "\n")
+    elif args.tara:
         agent, _ = build_live(settings)
-        print(agent.performance_text())
-        print()
-        print(agent.status_text())
-        print()
-        print(agent.trades_text(15))
-        print()
-        print(agent.lessons_text())
+        try:
+            agent.news.refresh()
+        except Exception as e:
+            log.warning("Haberler alınamadı: %s", e)
+        brief = agent._research(agent.news.recent(hours=24, limit=20), 1, agent.tracked())
+        print(agent.daily_scan(brief))
     elif args.gorev:
         run_task(settings)
     elif args.tek:

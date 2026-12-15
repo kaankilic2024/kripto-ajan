@@ -5,7 +5,7 @@ Tüm ayarlar .env dosyasından okunur; her birinin makul bir varsayılanı vard�
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -31,6 +31,11 @@ def _float(key: str, default: float) -> float:
         return float(_str(key, str(default)).replace(",", "."))
     except ValueError:
         return default
+
+
+def _bool(key: str, default: bool) -> bool:
+    v = _str(key, "1" if default else "0").lower()
+    return v in ("1", "true", "evet", "yes", "acik", "açık", "on")
 
 
 def _list(key: str, default: str) -> list[str]:
@@ -78,6 +83,25 @@ class Settings:
     # Dosyalar
     db_path: Path = PROJE_KOKU / "veri" / "ajan.db"
     log_dir: Path = PROJE_KOKU / "loglar"
+    # Hangi piyasa: "kripto" ya da "bist"
+    piyasa: str = "kripto"
+    kiyas_sembol: str = "BTC/TRY"
+    # Tarayıcı (her sabah tüm listeyi tarayıp takip listesine aday seçer)
+    tarama_aktif: bool = True
+    tarama_saati: int = 9
+    tarama_aday: int = 12
+    tarama_secim: int = 4
+    tarama_min_ciro: float = 0.0
+    tarama_evren: list[str] = field(default_factory=list)
+    # BIST ajanı (ayrı sanal bakiye, ayrı hafıza)
+    bist_aktif: bool = False
+    bist_symbols: list[str] = field(default_factory=lambda: ["THYAO", "BIMAS", "ASELS", "TUPRS"])
+    bist_start_balance: float = 100_000.0
+    bist_fee_pct: float = 0.1
+    bist_news_feeds: list[str] = field(default_factory=list)
+    bist_min_ciro: float = 50_000_000.0
+    bist_evren: list[str] = field(default_factory=list)
+    bist_db_path: Path = PROJE_KOKU / "veri" / "bist.db"
 
     @property
     def quote(self) -> str:
@@ -131,6 +155,49 @@ def load_settings(env_file: str | Path | None = None) -> Settings:
         ),
         db_path=Path(_str("DB_PATH") or PROJE_KOKU / "veri" / "ajan.db"),
         log_dir=Path(_str("LOG_DIR") or PROJE_KOKU / "loglar"),
+        tarama_aktif=_bool("TARAMA_AKTIF", True),
+        tarama_saati=_int("TARAMA_SAATI", 9) % 24,
+        tarama_aday=max(3, _int("TARAMA_ADAY", 12)),
+        tarama_secim=max(1, _int("TARAMA_SECIM", 4)),
+        tarama_evren=[s.upper() for s in _list("TARAMA_EVREN", "")],
+        bist_aktif=_bool("BIST_AKTIF", True),
+        bist_symbols=[s.upper() for s in _list("BIST_SYMBOLS", "THYAO,BIMAS,ASELS,TUPRS")],
+        bist_start_balance=_float("BIST_START_BALANCE", 100_000),
+        bist_fee_pct=_float("BIST_FEE_PCT", 0.1),
+        bist_news_feeds=_list("BIST_NEWS_FEEDS", ",".join(BIST_HABER_KAYNAKLARI)),
+        bist_min_ciro=_float("BIST_MIN_CIRO", 50_000_000),
+        bist_evren=[s.upper() for s in _list("BIST_EVREN", "")],
+        bist_db_path=Path(_str("BIST_DB_PATH") or PROJE_KOKU / "veri" / "bist.db"),
+    )
+
+
+# Türkiye ekonomi ve borsa haberleri (RSS). Google Haberler aramaları en güvenilir kaynak;
+# biri çalışmazsa ajan onu atlayıp diğerleriyle devam eder.
+BIST_HABER_KAYNAKLARI = [
+    "https://news.google.com/rss/search?q=borsa+istanbul+when:2d&hl=tr&gl=TR&ceid=TR:tr",
+    "https://news.google.com/rss/search?q=KAP+bildirimi+hisse+when:2d&hl=tr&gl=TR&ceid=TR:tr",
+    "https://news.google.com/rss/search?q=merkez+bankas%C4%B1+faiz+enflasyon+when:2d&hl=tr&gl=TR&ceid=TR:tr",
+    "https://www.aa.com.tr/tr/rss/default?cat=ekonomi",
+    "https://www.ntv.com.tr/ekonomi.rss",
+]
+
+
+def bist_settings(s: Settings) -> Settings:
+    """Kripto ayarlarından BIST ajanının ayarlarını türetir (risk freni aynı, bakiye/hafıza ayrı)."""
+    return replace(
+        s,
+        piyasa="bist",
+        exchange="yahoo",
+        kiyas_sembol="XU100",
+        symbols=list(s.bist_symbols),
+        start_balance=s.bist_start_balance,
+        fee_pct=s.bist_fee_pct,
+        news_feeds=list(s.bist_news_feeds),
+        db_path=s.bist_db_path,
+        timeframe="1h",
+        tarama_min_ciro=s.bist_min_ciro,
+        tarama_evren=list(s.bist_evren),
+        loss_cooldown_hours=max(s.loss_cooldown_hours, 24),  # hisse daha yavaş: stop sonrası en az 1 gün bekle
     )
 
 

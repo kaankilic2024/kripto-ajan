@@ -8,7 +8,7 @@ from datetime import timedelta
 from email.utils import parsedate_to_datetime
 from typing import Any
 
-from .config import iso, local_str
+from .config import iso, local_str, parse_iso
 from .db import DB
 
 log = logging.getLogger(__name__)
@@ -87,6 +87,49 @@ class News:
             for r in rows
         ]
 
+    def company_news(self, key: str, query: str, hours: int = 72, limit: int = 5,
+                     cache_hours: float = 4) -> list[dict[str, Any]]:
+        """Belirli bir şirket/coin hakkındaki son haberler (Google Haberler araması).
+
+        Sonuç birkaç saat önbellekte tutulur; her döngüde tekrar internete çıkılmaz."""
+        import feedparser
+        import requests
+        from urllib.parse import quote_plus
+
+        ck = f"sirket_haber:{key}"
+        saved = self.db.get(ck)
+        now = self.clock.now()
+        if saved and (now - parse_iso(saved["ts"])).total_seconds() < cache_hours * 3600:
+            return saved["haberler"]
+        days = max(1, round(hours / 24))
+        url = (f"https://news.google.com/rss/search?q={quote_plus(query + f' when:{days}d')}"
+               "&hl=tr&gl=TR&ceid=TR:tr")
+        out: list[dict[str, Any]] = []
+        try:
+            r = requests.get(url, headers=UA, timeout=15)
+            r.raise_for_status()
+            for e in feedparser.parse(r.content).entries[: limit * 2]:
+                title = _clean(e.get("title", ""), 200)
+                src = _clean((e.get("source") or {}).get("title", ""), 60)
+                if src and title.endswith(f" - {src}"):
+                    title = title[: -len(src) - 3]
+                when = None
+                if e.get("published"):
+                    try:
+                        when = parsedate_to_datetime(e["published"])
+                    except Exception:
+                        pass
+                if when and (now - when).total_seconds() > hours * 3600:
+                    continue
+                out.append({"baslik": title, "kaynak": src, "zaman": local_str(iso(when), self.tz) if when else ""})
+                if len(out) >= limit:
+                    break
+        except Exception as ex:
+            log.info("%s haberleri alınamadı: %s", key, ex)
+            return saved["haberler"] if saved else []
+        self.db.set(ck, {"ts": iso(now), "haberler": out})
+        return out
+
     def fear_greed(self) -> dict[str, Any] | None:
         """alternative.me Korku & Açgözlülük endeksi (0 = aşırı korku, 100 = aşırı açgözlülük)."""
         import requests
@@ -102,6 +145,13 @@ class News:
         except Exception as ex:
             log.info("Korku/Açgözlülük endeksi alınamadı: %s", ex)
             return None
+
+
+class BistNews(News):
+    """Türkiye ekonomi haberleri. Kriptoya özel korku/açgözlülük endeksi burada yok."""
+
+    def fear_greed(self) -> dict[str, Any] | None:
+        return None
 
 
 class FakeNews(News):
@@ -125,6 +175,9 @@ class FakeNews(News):
             self.add(self.rng.choice(self.HEADLINES))
             return 1
         return 0
+
+    def company_news(self, key, query, hours=72, limit=5, cache_hours=4) -> list[dict[str, Any]]:
+        return []
 
     def fear_greed(self) -> dict[str, Any] | None:
         v = self.rng.randint(15, 85)

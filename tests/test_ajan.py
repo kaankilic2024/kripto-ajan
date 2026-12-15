@@ -20,6 +20,7 @@ SYMS = ["BTC/TRY", "ETH/TRY", "SOL/TRY"]
 
 
 def make(brain=None, **over):
+    over.setdefault("tarama_aktif", False)  # tarama ayrı testlerde
     s = Settings(symbols=SYMS, news_feeds=[], **over)
     clock = FakeClock(datetime(2026, 12, 1, 6, tzinfo=timezone.utc))
     db = DB(":memory:")
