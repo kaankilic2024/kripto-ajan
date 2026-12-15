@@ -160,6 +160,7 @@ python -m ajan --tara       # günlük taramayı şimdi yap
 python -m ajan --tek --piyasa bist   # sadece BIST ajanıyla tek analiz
 python -m ajan --demo --piyasa bist  # BIST ajanı sahte piyasada
 python -m ajan --performans # bot ne durumda, "tutsaydım" kıyası
+python -m ajan --gecmis     # geçmiş 90 günle test (kaldığı yerden devam eder)
 python -m pytest -q         # otomatik testler
 ```
 

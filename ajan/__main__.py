@@ -352,6 +352,11 @@ def main() -> None:
     p.add_argument("--gorev", action="store_true", help="tek görev (GitHub Actions gibi zamanlanmış çalışma için)")
     p.add_argument("--piyasa", choices=["kripto", "bist"], default="kripto",
                    help="sadece bu piyasanın ajanı (varsayılan: kripto + açıksa BIST)")
+    p.add_argument("--gecmis", action="store_true", help="geçmiş veriyle test (kaldığı yerden devam eder)")
+    p.add_argument("--gun", type=int, default=90, help="geçmiş test: kaç günlük veri (varsayılan 90)")
+    p.add_argument("--aralik", default="4h", choices=["1h", "4h", "1d"], help="geçmiş test: mum aralığı")
+    p.add_argument("--sure-dk", type=float, default=0, help="geçmiş test: en fazla kaç dakika çalışsın")
+    p.add_argument("--sifirdan", action="store_true", help="geçmiş testi baştan başlat")
     p.add_argument("-v", "--detay", action="store_true", help="ayrıntılı log")
     args = p.parse_args()
 
@@ -388,6 +393,15 @@ def main() -> None:
             log.warning("Haberler alınamadı: %s", e)
         brief = agent._research(agent.news.recent(hours=24, limit=20), 1, agent.tracked())
         print(agent.daily_scan(brief))
+    elif args.gecmis:
+        from .backtest import run_backtest
+
+        if settings.piyasa == "bist":
+            sys.exit("Geçmiş veri testi şimdilik sadece kripto için var.")
+        settings.db_path = PROJE_KOKU / "veri" / "gecmis.db"
+        settings.tarama_aktif = False
+        logging.getLogger().setLevel(logging.WARNING)
+        run_backtest(settings, make_brain(settings), args.gun, args.aralik, args.sure_dk, args.sifirdan)
     elif args.gorev:
         run_task(settings)
     elif args.tek:
