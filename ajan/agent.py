@@ -44,6 +44,8 @@ class Agent:
         self.risk = RiskManager(settings, self.pf)
         self.lock = threading.RLock()
         self.last_prices: dict[str, float] = {}
+        self.extra_context: dict[str, Any] = {}   # örn. geçmiş testte "haber verisi yok" notu
+        self.last_decision_ok = False
         self._last_error_notice = None
         if not db.get("watchlist_init"):
             for sym in settings.symbols:
@@ -129,7 +131,9 @@ class Agent:
             # 3) Düşün
             context = self._decision_context(snapshots, prices, headlines, fg, brief)
             try:
+                self.last_decision_ok = False
                 decision = self.brain.decide(context)
+                self.last_decision_ok = True
             except Exception as e:
                 self._error("Karar verme", e)
                 self.pf.record_equity(prices)
@@ -213,9 +217,9 @@ class Agent:
 
     def _decision_context(self, snapshots, prices, headlines, fg, brief=None) -> dict[str, Any]:
         local = self.clock.now().astimezone(self.s.tz)
-        return {
+        return self.extra_context | {
             "zaman": local.strftime("%Y-%m-%d %H:%M (%A)"),
-            "mod": "SANAL PARA - gerçek para yok",
+            "mod": self.extra_context.get("mod", "SANAL PARA - gerçek para yok"),
             "portfoy": self.pf.summary(prices),
             "piyasa": snapshots,
             "mum_araligi": self.s.timeframe,

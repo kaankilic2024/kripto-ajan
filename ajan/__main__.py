@@ -260,6 +260,11 @@ def main() -> None:
     p.add_argument("--kontrol", action="store_true", help="bağlantıları test et")
     p.add_argument("--performans", action="store_true", help="performans raporu ve son işlemler")
     p.add_argument("--gorev", action="store_true", help="tek görev (GitHub Actions gibi zamanlanmış çalışma için)")
+    p.add_argument("--gecmis", action="store_true", help="geçmiş veriyle test (kaldığı yerden devam eder)")
+    p.add_argument("--gun", type=int, default=90, help="geçmiş test: kaç günlük veri (varsayılan 90)")
+    p.add_argument("--aralik", default="4h", choices=["1h", "4h", "1d"], help="geçmiş test: mum aralığı")
+    p.add_argument("--sure-dk", type=float, default=0, help="geçmiş test: en fazla kaç dakika çalışsın")
+    p.add_argument("--sifirdan", action="store_true", help="geçmiş testi baştan başlat")
     p.add_argument("-v", "--detay", action="store_true", help="ayrıntılı log")
     args = p.parse_args()
 
@@ -281,6 +286,12 @@ def main() -> None:
         print(agent.trades_text(15))
         print()
         print(agent.lessons_text())
+    elif args.gecmis:
+        from .backtest import run_backtest
+
+        settings.db_path = PROJE_KOKU / "veri" / "gecmis.db"
+        logging.getLogger().setLevel(logging.WARNING)
+        run_backtest(settings, make_brain(settings), args.gun, args.aralik, args.sure_dk, args.sifirdan)
     elif args.gorev:
         run_task(settings)
     elif args.tek:
