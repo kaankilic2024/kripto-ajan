@@ -126,13 +126,16 @@ class GeminiBrain(ClaudeBrain):
 
     name = "gemini"
     FALLBACKS = ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    TIMEOUT_MS = 120_000
 
     def __init__(self, api_key: str, model: str, research_model: str | None = None):
         from google import genai
+        from google.genai import types
 
         if not api_key:
             raise ValueError("GEMINI_API_KEY boş")
-        self.client = genai.Client(api_key=api_key)
+        # Cevapsız kalan istek tüm çalışmayı kilitlemesin: 2 dakikada cevap gelmezse vazgeç
+        self.client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=self.TIMEOUT_MS))
         self.model = model
         self.research_model = research_model or model
 
@@ -153,6 +156,11 @@ class GeminiBrain(ClaudeBrain):
                     last, msg = e, str(e)
                     busy = any(k in msg for k in ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE", "500", "INTERNAL"))
                     missing = "404" in msg or "NOT_FOUND" in msg or "not found" in msg.lower()
+                    timeout = "timeout" in type(e).__name__.lower() or "timed out" in msg.lower()
+                    if timeout:
+                        log.warning("Gemini %s 2 dakikada cevap vermedi, sıradaki model deneniyor", m)
+                        tried.append(m)
+                        break
                     if busy and attempt == 0:
                         log.warning("Gemini meşgul/kota (%s), 20 sn bekleyip tekrar denenecek", m)
                         time.sleep(20)

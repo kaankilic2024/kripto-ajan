@@ -304,6 +304,30 @@ def test_gemini_busy_model_switches(monkeypatch):
     assert [c["model"] for c in brain.client.models.calls] == ["gemini-yok", "gemini-yok", "gemini-3.6-flash"]
 
 
+def test_gemini_timeout_skips_to_next_model(monkeypatch):
+    import time
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+
+    class ReadTimeout(Exception):
+        pass
+
+    ok = SimpleNamespace(function_calls=[SimpleNamespace(name="karar_ver", args={"piyasa_yorumu": "x", "islemler": []})])
+    brain = fake_gemini([ReadTimeout("The read operation timed out"), ok])
+    assert brain.decide({"x": 1})["piyasa_yorumu"] == "x"
+    assert [c["model"] for c in brain.client.models.calls] == ["gemini-yok", "gemini-3.6-flash"]  # aynı model tekrar denenmez
+
+
+def test_gemini_client_has_timeout(monkeypatch):
+    from google import genai
+
+    seen = {}
+    monkeypatch.setattr(genai, "Client", lambda **kw: seen.update(kw) or SimpleNamespace())
+    from ajan.brain import GeminiBrain
+
+    GeminiBrain("anahtar", "gemini-3.6-flash")
+    assert seen["http_options"].timeout == 120_000
+
+
 # ------------------------------------------------------------------ denetim sonrası kurallar
 
 def test_symbol_normalize_variants():
