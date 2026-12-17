@@ -156,9 +156,12 @@ class GeminiBrain(ClaudeBrain):
                     last, msg = e, str(e)
                     busy = any(k in msg for k in ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE", "500", "INTERNAL"))
                     missing = "404" in msg or "NOT_FOUND" in msg or "not found" in msg.lower()
-                    timeout = "timeout" in type(e).__name__.lower() or "timed out" in msg.lower()
+                    # 504 DEADLINE_EXCEEDED: Google tarafinda zaman asimi; ayni modelde
+                    # israr etmek yerine siradaki modele gec (yoksa o saatin karari atlaniyordu)
+                    timeout = ("timeout" in type(e).__name__.lower() or "timed out" in msg.lower()
+                               or "504" in msg or "DEADLINE_EXCEEDED" in msg)
                     if timeout:
-                        log.warning("Gemini %s 2 dakikada cevap vermedi, sıradaki model deneniyor", m)
+                        log.warning("Gemini %s zamaninda cevap vermedi, sıradaki model deneniyor", m)
                         tried.append(m)
                         break
                     if busy and attempt == 0:
